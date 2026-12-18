@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SURVIV.LOCAL — Top-Down Battle Royale</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Main Menu Overlay -->
+  <div id="menu-overlay" class="overlay">
+    <div class="menu-card">
+      <div class="logo-wrap">
+        <div class="logo-badge">2D BATTLE ROYALE</div>
+        <h1 class="logo-title">SURVIV<span>.LOCAL</span></h1>
+      </div>
+
+      <div class="form-row">
+        <input id="player-name" type="text" maxlength="16" placeholder="Enter nickname..." value="Surviv" />
+      </div>
+
+      <div class="mode-tabs">
+        <button id="tab-solo" class="tab-btn active" type="button">Solo vs Bots</button>
+        <button id="tab-lan" class="tab-btn" type="button">LAN Multiplayer</button>
+      </div>
+
+      <div id="panel-solo" class="tab-panel">
+        <div class="option-row">
+          <label for="solo-bots">Lobby Size</label>
+          <select id="solo-bots">
+            <option value="16">16 Survivors</option>
+            <option value="24" selected>24 Survivors</option>
+            <option value="32">32 Survivors</option>
+          </select>
+        </div>
+        <button id="btn-play-solo" class="primary-btn" type="button">PLAY SOLO</button>
+      </div>
+
+      <div id="panel-lan" class="tab-panel hidden">
+        <div class="lan-status" id="lan-status">Connecting to LAN server...</div>
+        <div class="lan-players" id="lan-players"></div>
+        <div class="option-row">
+          <label for="lan-bots">Total w/ Bots</label>
+          <select id="lan-bots">
+            <option value="8">8 Survivors</option>
+            <option value="16">16 Survivors</option>
+            <option value="24" selected>24 Survivors</option>
+          </select>
+        </div>
+        <button id="btn-play-lan" class="primary-btn lan-btn" type="button" disabled>START LAN MATCH</button>
+      </div>
+
+      <div class="settings-row">
+        <label class="checkbox-label">
+          <input id="opt-autoloot" type="checkbox" checked />
+          Auto-Loot Ammo &amp; Gear
+        </label>
+        <div class="vol-wrap">
+          <span>Vol</span>
+          <input id="opt-volume" type="range" min="0" max="100" value="45" />
+        </div>
+      </div>
+
+      <div class="controls-grid">
+        <div><kbd>W A S D</kbd> Move</div>
+        <div><kbd>Mouse</kbd> Aim &amp; Shoot</div>
+        <div><kbd>F</kbd> Loot / Door</div>
+        <div><kbd>R</kbd> Reload</div>
+        <div><kbd>1-4</kbd> / <kbd>Q</kbd> Weapons</div>
+        <div><kbd>7-0</kbd> Meds &amp; Boost</div>
+        <div><kbd>M</kbd> / <kbd>Tab</kbd> Full Map</div>
+        <div><kbd>G</kbd> Switch Nade</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="hidden">
+    <!-- Top Left: Alive, Kills, Zone -->
+    <div class="hud-top-left">
+      <div class="stat-pill alive-pill">
+        <span class="pill-label">ALIVE</span>
+        <span id="hud-alive" class="pill-val">24</span>
+      </div>
+      <div class="stat-pill kills-pill">
+        <span class="pill-label">KILLS</span>
+        <span id="hud-kills" class="pill-val">0</span>
+      </div>
+      <div id="hud-zone-pill" class="zone-pill">Safe Zone: 18s</div>
+    </div>
+
+    <!-- Top Center: Announcements & Action Progress -->
+    <div class="hud-top-center">
+      <div id="hud-banner" class="banner hidden"></div>
+      <div id="hud-cast" class="cast-pill hidden">
+        <span id="hud-cast-label">Reloading...</span>
+        <div class="cast-bar-bg"><div id="hud-cast-fill" class="cast-bar-fill"></div></div>
+      </div>
+    </div>
+
+    <!-- Top Right: Scopes, Controls & Kill Feed -->
+    <div class="hud-top-right">
+      <div class="top-right-bar">
+        <div id="scope-bar" class="scope-bar">
+          <button class="scope-btn owned active" data-scope="1">1x</button>
+          <button class="scope-btn" data-scope="2">2x</button>
+          <button class="scope-btn" data-scope="4">4x</button>
+          <button class="scope-btn" data-scope="8">8x</button>
+        </div>
+        <button id="btn-mute" class="icon-btn" title="Toggle Sound">🔊</button>
+        <button id="btn-leave" class="icon-btn" title="Leave Match">✕</button>
+      </div>
+      <div id="kill-feed" class="kill-feed"></div>
+    </div>
+
+    <!-- Right Strip: Consumables -->
+    <div class="hud-consumables">
+      <button class="med-btn" data-med="bandage"><span class="med-key">7</span><span class="med-name">Bandage</span><span id="cnt-bandage" class="med-cnt">0</span></button>
+      <button class="med-btn" data-med="medkit"><span class="med-key">8</span><span class="med-name">Medkit</span><span id="cnt-medkit" class="med-cnt">0</span></button>
+      <button class="med-btn" data-med="soda"><span class="med-key">9</span><span class="med-name">Soda</span><span id="cnt-soda" class="med-cnt">0</span></button>
+      <button class="med-btn" data-med="pills"><span class="med-key">0</span><span class="med-name">Pills</span><span id="cnt-pills" class="med-cnt">0</span></button>
+    </div>
+
+    <!-- Bottom Left: Minimap -->
+    <div id="minimap-wrap" class="minimap-wrap">
+      <canvas id="minimap-canvas" width="176" height="176"></canvas>
+      <div class="minimap-hint">M / Tab</div>
+    </div>
+
+    <!-- Bottom Center: Interact Prompt, Boost, HP, Gear -->
+    <div class="hud-bottom-center">
+      <div id="interact-prompt" class="interact-prompt hidden"></div>
+      <div class="gear-row">
+        <div id="gear-helmet" class="gear-chip">Helm: -</div>
+        <div id="gear-vest" class="gear-chip">Vest: -</div>
+        <div id="gear-pack" class="gear-chip">Pack: 0</div>
+      </div>
+      <div class="boost-bar-bg"><div id="hud-boost-fill" class="boost-bar-fill"></div></div>
+      <div class="hp-bar-bg">
+        <div id="hud-hp-fill" class="hp-bar-fill"></div>
+        <span id="hud-hp-text" class="hp-text">100</span>
+      </div>
+    </div>
+
+    <!-- Bottom Right: Ammo & Weapon Slots -->
+    <div class="hud-bottom-right">
+      <div id="ammo-box" class="ammo-box">
+        <span id="hud-mag" class="ammo-mag">--</span>
+        <span id="hud-reserve" class="ammo-reserve">/ --</span>
+      </div>
+      <div class="weapon-slots">
+        <div class="w-slot" data-slot="0"><span class="w-key">1</span><span class="w-name">Empty</span><span class="w-ammo-dot"></span></div>
+        <div class="w-slot" data-slot="1"><span class="w-key">2</span><span class="w-name">Empty</span><span class="w-ammo-dot"></span></div>
+        <div class="w-slot active" data-slot="2"><span class="w-key">3</span><span class="w-name">Fists</span></div>
+        <div class="w-slot" data-slot="3"><span class="w-key">4</span><span class="w-name">Nade (0)</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Over Modal -->
+  <div id="gameover-overlay" class="overlay hidden">
+    <div class="gameover-card">
+      <div id="go-rank" class="go-rank">#1</div>
+      <h2 id="go-title" class="go-title">Winner Winner Chicken Dinner!</h2>
+      <div class="go-stats">
+        <div class="go-stat"><span>Kills</span><strong id="go-kills">0</strong></div>
+        <div class="go-stat"><span>Damage</span><strong id="go-damage">0</strong></div>
+        <div class="go-stat"><span>Survived</span><strong id="go-time">0s</strong></div>
+      </div>
+      <div class="go-actions">
+        <button id="btn-play-again" class="primary-btn" type="button">PLAY AGAIN</button>
+        <button id="btn-main-menu" class="secondary-btn" type="button">MAIN MENU</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/shared/constants.js"></script>
+  <script src="/shared/mapGen.js"></script>
+  <script src="/shared/gameEngine.js"></script>
+  <script src="audio.js"></script>
+  <script src="renderer.js"></script>
+  <script src="client.js"></script>
+</body>
+</html>
