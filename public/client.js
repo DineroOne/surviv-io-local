@@ -2,20 +2,32 @@
   'use strict';
 
   const C = window.SurvivShared;
-  const { GameEngine, generateMap } = window.SurvivShared;
+  const { GameEngine, generateMap, stepPlayerMotion } = window.SurvivShared;
 
   const canvas = document.getElementById('game-canvas');
   const minimapCanvas = document.getElementById('minimap-canvas');
   const minimapWrap = document.getElementById('minimap-wrap');
 
+  const authOverlay = document.getElementById('auth-overlay');
+  const authTabLogin = document.getElementById('auth-tab-login');
+  const authTabRegister = document.getElementById('auth-tab-register');
+  const authForm = document.getElementById('auth-form');
+  const authUsername = document.getElementById('auth-username');
+  const authPassword = document.getElementById('auth-password');
+  const authConfirmWrap = document.getElementById('auth-confirm-wrap');
+  const authPasswordConfirm = document.getElementById('auth-password-confirm');
+  const authError = document.getElementById('auth-error');
+  const btnAuthSubmit = document.getElementById('btn-auth-submit');
+
   const menuOverlay = document.getElementById('menu-overlay');
+  const statsOverlay = document.getElementById('stats-overlay');
   const gameoverOverlay = document.getElementById('gameover-overlay');
   const hud = document.getElementById('hud');
 
-  const nameInput = document.getElementById('player-name');
   const soloBotsSelect = document.getElementById('solo-bots');
+  const lanWithBotsChk = document.getElementById('lan-with-bots');
   const lanBotsSelect = document.getElementById('lan-bots');
-  const autoLootChk = document.getElementById('opt-autoloot');
+  const royaleChk = document.getElementById('opt-royale');
   const volumeSlider = document.getElementById('opt-volume');
 
   const tabSolo = document.getElementById('tab-solo');
@@ -36,11 +48,18 @@
   let lanClientId = null;
   let lanState = null;
   let lanMap = null;
+  let lanObstaclesMap = new Map();
+  let lanDoorsMap = new Map();
+  let lanLootMap = new Map();
+  let lanPlayersMap = new Map();
   let localPlayerId = 'local_player';
+  let lastKillFeedKey = '';
 
   let bannerTimer = 0;
   let lastZoneState = 'waiting';
   let gameOverShown = false;
+  let authMode = 'login'; // 'login' | 'register'
+  let currentProfile = null;
 
   const inputState = {
     up: false,
@@ -54,6 +73,205 @@
     shootJustPressed: false,
     throwDist: 280,
   };
+
+  // --- Auth & Stats UI ---
+  function formatDuration(totalSec) {
+    const s = Math.max(0, Math.round(totalSec || 0));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m < 60) return `${m}m ${rem}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function applyProfile(profile) {
+    currentProfile = profile;
+    if (!profile) {
+      authOverlay.classList.remove('hidden');
+      menuOverlay.classList.add('hidden');
+      statsOverlay.classList.add('hidden');
+      return;
+    }
+    const u = profile.user;
+    const st = profile.stats;
+    document.getElementById('profile-name').textContent = `@${u.username}`;
+    document.getElementById('profile-quick').textContent =
+      `${st.wins} Wins · ${st.kills} Kills · ${st.games_played} Matches`;
+
+    document.getElementById('stats-username').textContent = `@${u.username}`;
+    const winRate = st.games_played > 0 ? Math.round((st.wins / st.games_played) * 100) : 0;
+    const kd = st.deaths > 0 ? (st.kills / st.deaths).toFixed(2) : st.kills.toFixed(2);
+    document.getElementById('st-games').textContent = st.games_played;
+    document.getElementById('st-wins').textContent = st.wins;
+    document.getElementById('st-winrate').textContent = `${winRate}%`;
+    document.getElementById('st-kills').textContent = st.kills;
+    document.getElementById('st-kd').textContent = kd;
+    document.getElementById('st-bestkills').textContent = st.best_kills;
+    document.getElementById('st-damage').textContent = st.damage_dealt;
+    document.getElementById('st-time').textContent = formatDuration(st.time_survived);
+    document.getElementById('st-bestrank').textContent = st.best_placement > 0 ? `#${st.best_placement}` : '-';
+
+    const histEl = document.getElementById('stats-history');
+    histEl.innerHTML = '';
+    const history = profile.history || [];
+    if (history.length === 0) {
+      histEl.innerHTML = '<div class="empty-note">No matches played yet.</div>';
+    } else {
+      for (const h of history) {
+        const row = document.createElement('div');
+        row.className = 'hist-row' + (h.won ? ' win' : '');
+        row.innerHTML = `
+          <strong>${h.mode.toUpperCase()}</strong>
+          <span>#${h.placement}/${h.total_players}</span>
+          <span>${h.kills} kills</span>
+          <span>${h.damage} dmg</span>
+          <span>${formatDuration(h.survival_time)}</span>
+        `;
+        histEl.appendChild(row);
+      }
+    }
+
+    authOverlay.classList.add('hidden');
+    if (mode === 'menu') menuOverlay.classList.remove('hidden');
+  }
+
+  function setAuthMode(next) {
+    authMode = next;
+    authError.classList.add('hidden');
+    authTabLogin.classList.toggle('active', next === 'login');
+    authTabRegister.classList.toggle('active', next === 'register');
+    authConfirmWrap.classList.toggle('hidden', next !== 'register');
+    btnAuthSubmit.textContent = next === 'login' ? 'SIGN IN' : 'CREATE ACCOUNT';
+  }
+
+  authTabLogin.addEventListener('click', () => setAuthMode('login'));
+  authTabRegister.addEventListener('click', () => setAuthMode('register'));
+
+  authForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    authError.classList.add('hidden');
+    const username = authUsername.value.trim();
+    const password = authPassword.value;
+    if (authMode === 'register' && password !== authPasswordConfirm.value) {
+      authError.textContent = 'Passwords do not match.';
+      authError.classList.remove('hidden');
+      return;
+    }
+
+    btnAuthSubmit.disabled = true;
+    try {
+      const resp = await fetch(authMode === 'login' ? '/api/login' : '/api/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        authError.textContent = data.error || 'Authentication failed.';
+        authError.classList.remove('hidden');
+      } else {
+        authPassword.value = '';
+        authPasswordConfirm.value = '';
+        applyProfile(data);
+      }
+    } catch {
+      authError.textContent = 'Server connection failed.';
+      authError.classList.remove('hidden');
+    } finally {
+      btnAuthSubmit.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-logout').addEventListener('click', async () => {
+    await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+    if (ws) {
+      ws.close();
+      ws = null;
+    }
+    applyProfile(null);
+  });
+
+  const statsTabMe = document.getElementById('stats-tab-me');
+  const statsTabLb = document.getElementById('stats-tab-lb');
+  const statsPanelMe = document.getElementById('stats-panel-me');
+  const statsPanelLb = document.getElementById('stats-panel-lb');
+
+  async function refreshProfile() {
+    try {
+      const resp = await fetch('/api/me');
+      if (resp.ok) {
+        const data = await resp.json();
+        applyProfile(data);
+      } else {
+        applyProfile(null);
+      }
+    } catch {
+      applyProfile(null);
+    }
+  }
+
+  async function loadLeaderboard() {
+    const lbEl = document.getElementById('leaderboard-list');
+    lbEl.innerHTML = '<div class="empty-note">Loading...</div>';
+    try {
+      const resp = await fetch('/api/leaderboard');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const list = data.leaderboard || [];
+      if (list.length === 0) {
+        lbEl.innerHTML = '<div class="empty-note">No players yet.</div>';
+        return;
+      }
+      lbEl.innerHTML = '<div class="lb-row head"><span>#</span><span>Player</span><span>Wins</span><span>Kills</span><span>Matches</span></div>';
+      list.forEach((row, idx) => {
+        const div = document.createElement('div');
+        const isSelf = currentProfile && row.username === currentProfile.user.username;
+        div.className = 'lb-row' + (isSelf ? ' self' : '');
+        div.innerHTML = `
+          <strong>${idx + 1}</strong>
+          <span>${escapeHtml(row.username)}</span>
+          <span>${row.wins}</span>
+          <span>${row.kills}</span>
+          <span>${row.games_played}</span>
+        `;
+        lbEl.appendChild(div);
+      });
+    } catch {
+      lbEl.innerHTML = '<div class="empty-note">Failed to load leaderboard.</div>';
+    }
+  }
+
+  document.getElementById('btn-open-stats').addEventListener('click', () => {
+    statsOverlay.classList.remove('hidden');
+    statsTabMe.classList.add('active');
+    statsTabLb.classList.remove('active');
+    statsPanelMe.classList.remove('hidden');
+    statsPanelLb.classList.add('hidden');
+    refreshProfile();
+  });
+
+  document.getElementById('btn-close-stats').addEventListener('click', () => {
+    statsOverlay.classList.add('hidden');
+  });
+
+  statsTabMe.addEventListener('click', () => {
+    statsTabMe.classList.add('active');
+    statsTabLb.classList.remove('active');
+    statsPanelMe.classList.remove('hidden');
+    statsPanelLb.classList.add('hidden');
+    refreshProfile();
+  });
+
+  statsTabLb.addEventListener('click', () => {
+    statsTabLb.classList.add('active');
+    statsTabMe.classList.remove('active');
+    statsPanelLb.classList.remove('hidden');
+    statsPanelMe.classList.add('hidden');
+    loadLeaderboard();
+  });
+
+  refreshProfile();
 
   // --- Tabs & Menu UI ---
   tabSolo.addEventListener('click', () => {
@@ -89,41 +307,111 @@
     startSoloMatch();
   });
 
+  function getClampedCount(el, min, max) {
+    const val = Math.round(Number(el.value));
+    if (!Number.isFinite(val) || val < min) return min;
+    if (val > max) return max;
+    return val;
+  }
+
+  function getLanBotFill() {
+    return getClampedCount(lanBotsSelect, 1, 30);
+  }
+
+  function syncLanBotInput() {
+    const disabled = !lanWithBotsChk.checked;
+    lanBotsSelect.disabled = disabled;
+    const wrap = document.getElementById('lan-bots-wrap');
+    if (wrap) {
+      wrap.classList.toggle('disabled', disabled);
+      wrap.querySelectorAll('.spin-btn').forEach((btn) => { btn.disabled = disabled; });
+    }
+  }
+  syncLanBotInput();
+
+  document.querySelectorAll('.spin-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.dataset.target);
+      if (!input || input.disabled) return;
+      const step = Number(btn.dataset.step) || 0;
+      const min = Number(input.min) || 1;
+      const max = Number(input.max) || 30;
+      const cur = getClampedCount(input, min, max);
+      input.value = Math.max(min, Math.min(max, cur + step));
+      input.dispatchEvent(new Event('change'));
+    });
+  });
+
+  soloBotsSelect.addEventListener('change', () => {
+    soloBotsSelect.value = getClampedCount(soloBotsSelect, 1, 30);
+  });
+
   document.getElementById('btn-play-again').addEventListener('click', () => {
     audio.init();
     if (mode === 'solo') startSoloMatch();
     else {
       gameoverOverlay.classList.add('hidden');
       if (ws && ws.readyState === 1) {
-        ws.send(JSON.stringify({ type: 'startMatch', botFill: Number(lanBotsSelect.value) }));
+        ws.send(JSON.stringify({
+          type: 'startMatch',
+          withBots: lanWithBotsChk.checked,
+          botFill: getLanBotFill(),
+          royale: royaleChk.checked,
+        }));
       }
     }
   });
 
   btnPlayLan.addEventListener('click', () => {
     audio.init();
+    if (!currentProfile) return;
+    if (ws && ws.readyState === 1) {
+      const botFill = getLanBotFill();
+      const withBots = lanWithBotsChk.checked;
+      lanBotsSelect.value = botFill;
+      ws.send(JSON.stringify({
+        type: 'joinLobby',
+        withBots,
+        botFill,
+        royale: royaleChk.checked,
+      }));
+      ws.send(JSON.stringify({ type: 'startMatch', withBots, botFill, royale: royaleChk.checked }));
+    }
+  });
+
+  lanWithBotsChk.addEventListener('change', () => {
+    syncLanBotInput();
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({
         type: 'joinLobby',
-        name: nameInput.value.trim() || 'Surviv',
-        botFill: Number(lanBotsSelect.value),
+        withBots: lanWithBotsChk.checked,
+        botFill: getLanBotFill(),
+        royale: royaleChk.checked,
       }));
-      ws.send(JSON.stringify({ type: 'startMatch', botFill: Number(lanBotsSelect.value) }));
     }
   });
 
-  nameInput.addEventListener('change', () => {
+  royaleChk.addEventListener('change', () => {
     if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'joinLobby', name: nameInput.value.trim() || 'Surviv' }));
+      ws.send(JSON.stringify({
+        type: 'joinLobby',
+        withBots: lanWithBotsChk.checked,
+        botFill: getLanBotFill(),
+        royale: royaleChk.checked,
+      }));
     }
   });
 
-  autoLootChk.addEventListener('change', () => {
-    if (mode === 'solo' && localEngine) {
-      const p = localEngine.players.get(localPlayerId);
-      if (p) p.autoLoot = autoLootChk.checked;
-    } else if (mode === 'lan' && ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'action', action: 'autoLoot', value: autoLootChk.checked }));
+  lanBotsSelect.addEventListener('change', () => {
+    const botFill = getLanBotFill();
+    lanBotsSelect.value = botFill;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({
+        type: 'joinLobby',
+        withBots: lanWithBotsChk.checked,
+        botFill,
+        royale: royaleChk.checked,
+      }));
     }
   });
 
@@ -139,8 +427,9 @@
       lanStatus.textContent = `Connected (${location.host})`;
       ws.send(JSON.stringify({
         type: 'joinLobby',
-        name: nameInput.value.trim() || 'Surviv',
-        botFill: Number(lanBotsSelect.value),
+        withBots: lanWithBotsChk.checked,
+        botFill: getLanBotFill(),
+        royale: royaleChk.checked,
       }));
     };
 
@@ -148,8 +437,23 @@
       const msg = JSON.parse(ev.data);
       if (msg.type === 'welcome') {
         lanClientId = msg.id;
+      } else if (msg.type === 'profileUpdate' && msg.profile) {
+        applyProfile(msg.profile);
+      } else if (msg.type === 'error') {
+        lanStatus.textContent = msg.error || 'LAN error.';
+        btnPlayLan.disabled = true;
       } else if (msg.type === 'lobby') {
         btnPlayLan.disabled = msg.status === 'playing';
+        if (typeof msg.withBots === 'boolean') {
+          lanWithBotsChk.checked = msg.withBots;
+          syncLanBotInput();
+        }
+        if (typeof msg.royale === 'boolean') {
+          royaleChk.checked = msg.royale;
+        }
+        if (typeof msg.botFill === 'number' && document.activeElement !== lanBotsSelect) {
+          lanBotsSelect.value = msg.botFill;
+        }
         lanStatus.textContent = msg.status === 'playing'
           ? 'Match in progress...'
           : `Connected — ${msg.players.length} player(s) in lobby`;
@@ -165,6 +469,11 @@
         localPlayerId = msg.playerId;
         lanMap = generateMap(msg.seed);
         lanState = null;
+        lanObstaclesMap.clear();
+        lanDoorsMap.clear();
+        lanLootMap.clear();
+        lanPlayersMap.clear();
+        lastKillFeedKey = '';
         gameOverShown = false;
         lastZoneState = 'waiting';
         menuOverlay.classList.add('hidden');
@@ -172,27 +481,9 @@
         hud.classList.remove('hidden');
         renderer.showFullMap = false;
         minimapWrap.classList.remove('full');
-        ws.send(JSON.stringify({ type: 'action', action: 'autoLoot', value: autoLootChk.checked }));
       } else if (msg.type === 'state') {
-        lanState = {
-          map: lanMap,
-          time: msg.time,
-          aliveCount: msg.aliveCount,
-          totalPlayers: msg.totalPlayers,
-          matchOver: msg.matchOver,
-          winnerId: msg.winnerId,
-          zone: msg.zone,
-          killFeed: msg.killFeed,
-          bullets: msg.bullets,
-          grenades: msg.grenades,
-          smokes: msg.smokes,
-          airdrops: msg.airdrops,
-          obstacles: msg.obstacles,
-          doors: msg.doors,
-          loot: msg.loot,
-          players: msg.players,
-        };
-        const me = msg.players.find((p) => p.id === localPlayerId);
+        applyLanState(msg);
+        const me = lanPlayersMap.get(localPlayerId);
         if (msg.events) processEvents(msg.events, me);
       }
     };
@@ -205,20 +496,22 @@
 
   // --- Solo Match ---
   function startSoloMatch() {
+    if (!currentProfile) return;
     mode = 'solo';
     localPlayerId = 'local_player';
     const seed = Math.floor(Math.random() * 1e9);
-    localEngine = new GameEngine({ seed });
-    const p = localEngine.addPlayer(localPlayerId, nameInput.value.trim() || 'Surviv', false);
-    p.autoLoot = autoLootChk.checked;
+    localEngine = new GameEngine({ seed, royale: royaleChk.checked });
+    localEngine.addPlayer(localPlayerId, currentProfile.user.username, false);
 
-    const total = Number(soloBotsSelect.value) || 24;
+    const botCount = getClampedCount(soloBotsSelect, 1, 30);
+    soloBotsSelect.value = botCount;
     const names = [...C.BOT_NAMES].sort(() => Math.random() - 0.5);
-    for (let i = 1; i < total; i++) {
-      localEngine.addPlayer(`bot_${i}`, names[(i - 1) % names.length], true);
+    for (let i = 0; i < botCount; i++) {
+      localEngine.addPlayer(`bot_${i + 1}`, names[i % names.length], true);
     }
 
     gameOverShown = false;
+    lastKillFeedKey = '';
     lastZoneState = 'waiting';
     menuOverlay.classList.add('hidden');
     gameoverOverlay.classList.add('hidden');
@@ -313,6 +606,163 @@
     }
   }
 
+  function applyCollectionDelta(mapObj, upserted, removed) {
+    if (removed) {
+      for (let i = 0; i < removed.length; i++) mapObj.delete(removed[i]);
+    }
+    if (upserted) {
+      for (let i = 0; i < upserted.length; i++) {
+        const it = upserted[i];
+        mapObj.set(it.id, it);
+      }
+    }
+  }
+
+  function applyLanState(msg) {
+    if (msg.fullSync) {
+      lanObstaclesMap.clear();
+      for (const o of (msg.obstacles || [])) lanObstaclesMap.set(o.id, o);
+      lanDoorsMap.clear();
+      for (const d of (msg.doors || [])) lanDoorsMap.set(d.id, d);
+      lanLootMap.clear();
+      for (const l of (msg.loot || [])) lanLootMap.set(l.id, l);
+    } else {
+      applyCollectionDelta(lanObstaclesMap, msg.obsUpserted, msg.obsRemoved);
+      applyCollectionDelta(lanDoorsMap, msg.doorsUpserted, msg.doorsRemoved);
+      applyCollectionDelta(lanLootMap, msg.lootUpserted, msg.lootRemoved);
+    }
+
+    const seenIds = new Set();
+    for (const sp of msg.players) {
+      seenIds.add(sp.id);
+      const existing = lanPlayersMap.get(sp.id);
+      if (!existing) {
+        sp.srvX = sp.x;
+        sp.srvY = sp.y;
+        sp.srvAngle = sp.angle;
+        lanPlayersMap.set(sp.id, sp);
+      } else {
+        const curX = existing.x;
+        const curY = existing.y;
+        const curAng = existing.angle;
+        const srvX = sp.x;
+        const srvY = sp.y;
+        const srvAng = sp.angle;
+
+        Object.assign(existing, sp);
+        existing.srvX = srvX;
+        existing.srvY = srvY;
+        existing.srvAngle = srvAng;
+
+        if (!existing.alive) {
+          existing.x = srvX;
+          existing.y = srvY;
+        } else {
+          const err = Math.hypot(srvX - curX, srvY - curY);
+          if (err > 110) {
+            existing.x = srvX;
+            existing.y = srvY;
+          } else {
+            existing.x = curX;
+            existing.y = curY;
+          }
+          existing.angle = sp.id === localPlayerId ? inputState.angle : curAng;
+        }
+      }
+    }
+    for (const id of lanPlayersMap.keys()) {
+      if (!seenIds.has(id)) lanPlayersMap.delete(id);
+    }
+
+    lanState = {
+      map: lanMap,
+      time: msg.time,
+      aliveCount: msg.aliveCount,
+      totalPlayers: msg.totalPlayers,
+      matchOver: msg.matchOver,
+      winnerId: msg.winnerId,
+      zone: msg.zone,
+      killFeed: msg.killFeed,
+      bullets: msg.bullets || [],
+      grenades: msg.grenades || [],
+      smokes: msg.smokes || [],
+      airdrops: msg.airdrops || [],
+      obstacles: Array.from(lanObstaclesMap.values()),
+      doors: Array.from(lanDoorsMap.values()),
+      loot: Array.from(lanLootMap.values()),
+      players: Array.from(lanPlayersMap.values()),
+    };
+  }
+
+  function stepLanPrediction(dt) {
+    if (!lanState || !lanMap) return;
+    const players = lanState.players;
+    const localP = lanPlayersMap.get(localPlayerId);
+    const blendRemote = 1 - Math.exp(-18 * dt);
+
+    for (let i = 0; i < players.length; i++) {
+      const pl = players[i];
+      if (!pl.alive) continue;
+      if (pl.id === localPlayerId) {
+        stepPlayerMotion(pl, inputState, lanMap, lanState.obstacles, lanState.doors, players, dt);
+        pl.angle = inputState.angle;
+        const err = Math.hypot((pl.srvX || pl.x) - pl.x, (pl.srvY || pl.y) - pl.y);
+        if (err > 3) {
+          const pull = 1 - Math.exp(-10 * dt);
+          pl.x += (pl.srvX - pl.x) * pull;
+          pl.y += (pl.srvY - pl.y) * pull;
+        }
+      } else {
+        pl.srvX = (pl.srvX ?? pl.x) + (pl.vx || 0) * dt;
+        pl.srvY = (pl.srvY ?? pl.y) + (pl.vy || 0) * dt;
+        pl.x += (pl.srvX - pl.x) * blendRemote;
+        pl.y += (pl.srvY - pl.y) * blendRemote;
+        let da = (pl.srvAngle ?? pl.angle) - pl.angle;
+        while (da > Math.PI) da -= Math.PI * 2;
+        while (da < -Math.PI) da += Math.PI * 2;
+        pl.angle += da * blendRemote;
+      }
+    }
+
+    for (let i = 0; i < lanState.bullets.length; i++) {
+      const b = lanState.bullets[i];
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+    }
+    for (let i = 0; i < lanState.grenades.length; i++) {
+      const g = lanState.grenades[i];
+      const drag = Math.exp(-3.1 * dt);
+      g.vx *= drag;
+      g.vy *= drag;
+      g.x += g.vx * dt;
+      g.y += g.vy * dt;
+      g.rot += Math.hypot(g.vx, g.vy) * dt * 0.03;
+    }
+    for (let i = 0; i < lanState.smokes.length; i++) {
+      const sm = lanState.smokes[i];
+      sm.radius = Math.min(sm.maxRadius, sm.radius + 210 * dt);
+    }
+  }
+
+  function sendLanInputNow() {
+    if (mode !== 'lan' || !ws || ws.readyState !== 1) return;
+    netInputAcc = 0;
+    ws.send(JSON.stringify({
+      type: 'input',
+      input: {
+        up: inputState.up,
+        down: inputState.down,
+        left: inputState.left,
+        right: inputState.right,
+        angle: inputState.angle,
+        shoot: inputState.shoot,
+        shootJustPressed: inputState.shootJustPressed,
+        throwDist: inputState.throwDist,
+      },
+    }));
+    inputState.shootJustPressed = false;
+  }
+
   window.addEventListener('keydown', (e) => {
     if (mode === 'menu') return;
     const code = e.code;
@@ -322,10 +772,11 @@
       minimapWrap.classList.toggle('full', renderer.showFullMap);
       return;
     }
-    if (code === 'KeyW' || code === 'ArrowUp') inputState.up = true;
-    else if (code === 'KeyS' || code === 'ArrowDown') inputState.down = true;
-    else if (code === 'KeyA' || code === 'ArrowLeft') inputState.left = true;
-    else if (code === 'KeyD' || code === 'ArrowRight') inputState.right = true;
+    let moveChanged = false;
+    if (code === 'KeyW' || code === 'ArrowUp') { if (!inputState.up) moveChanged = true; inputState.up = true; }
+    else if (code === 'KeyS' || code === 'ArrowDown') { if (!inputState.down) moveChanged = true; inputState.down = true; }
+    else if (code === 'KeyA' || code === 'ArrowLeft') { if (!inputState.left) moveChanged = true; inputState.left = true; }
+    else if (code === 'KeyD' || code === 'ArrowRight') { if (!inputState.right) moveChanged = true; inputState.right = true; }
     else if (code === 'KeyR') sendAction('reload');
     else if (code === 'KeyF' || code === 'KeyE') sendAction('interact');
     else if (code === 'KeyQ') sendAction('quickSwitch');
@@ -338,14 +789,17 @@
     else if (code === 'Digit8') sendAction('heal', { kind: 'medkit' });
     else if (code === 'Digit9') sendAction('heal', { kind: 'soda' });
     else if (code === 'Digit0') sendAction('heal', { kind: 'pills' });
+    if (moveChanged) sendLanInputNow();
   });
 
   window.addEventListener('keyup', (e) => {
     const code = e.code;
-    if (code === 'KeyW' || code === 'ArrowUp') inputState.up = false;
-    else if (code === 'KeyS' || code === 'ArrowDown') inputState.down = false;
-    else if (code === 'KeyA' || code === 'ArrowLeft') inputState.left = false;
-    else if (code === 'KeyD' || code === 'ArrowRight') inputState.right = false;
+    let moveChanged = false;
+    if (code === 'KeyW' || code === 'ArrowUp') { if (inputState.up) moveChanged = true; inputState.up = false; }
+    else if (code === 'KeyS' || code === 'ArrowDown') { if (inputState.down) moveChanged = true; inputState.down = false; }
+    else if (code === 'KeyA' || code === 'ArrowLeft') { if (inputState.left) moveChanged = true; inputState.left = false; }
+    else if (code === 'KeyD' || code === 'ArrowRight') { if (inputState.right) moveChanged = true; inputState.right = false; }
+    if (moveChanged) sendLanInputNow();
   });
 
   canvas.addEventListener('mousemove', (e) => {
@@ -358,10 +812,14 @@
     audio.init();
     inputState.shoot = true;
     inputState.shootJustPressed = true;
+    sendLanInputNow();
   });
 
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) inputState.shoot = false;
+    if (e.button === 0 && inputState.shoot) {
+      inputState.shoot = false;
+      sendLanInputNow();
+    }
   });
 
   window.addEventListener('wheel', (e) => {
@@ -396,7 +854,7 @@
 
   function getLocalPlayer() {
     if (mode === 'solo' && localEngine) return localEngine.players.get(localPlayerId);
-    if (mode === 'lan' && lanState) return lanState.players.find((p) => p.id === localPlayerId);
+    if (mode === 'lan' && lanState) return lanPlayersMap.get(localPlayerId);
     return null;
   }
 
@@ -416,7 +874,10 @@
     document.getElementById('hud-kills').textContent = p ? p.kills : 0;
 
     const zp = document.getElementById('hud-zone-pill');
-    if (state.zone.state === 'waiting') {
+    if (state.zone.enabled === false || state.zone.state === 'disabled') {
+      zp.textContent = 'Last Survivor';
+      zp.classList.remove('shrinking');
+    } else if (state.zone.state === 'waiting') {
       zp.textContent = `Red Zone in ${Math.ceil(state.zone.timer)}s`;
       zp.classList.remove('shrinking');
     } else if (state.zone.state === 'shrinking') {
@@ -427,14 +888,19 @@
       zp.classList.add('shrinking');
     }
 
-    // Kill feed
-    const kfEl = document.getElementById('kill-feed');
-    kfEl.innerHTML = '';
-    for (const k of (state.killFeed || []).slice(0, 5)) {
-      const div = document.createElement('div');
-      div.className = 'kf-item';
-      div.innerHTML = `<span>${escapeHtml(k.killer)}</span><span class="kf-w">[${escapeHtml(k.weapon)}]</span><span>${escapeHtml(k.victim)}</span>`;
-      kfEl.appendChild(div);
+    // Kill feed (only update DOM when changed)
+    const kfSlice = (state.killFeed || []).slice(0, 5);
+    const kfKey = kfSlice.map((k) => `${k.killer}|${k.weapon}|${k.victim}|${k.time}`).join(';');
+    if (kfKey !== lastKillFeedKey) {
+      lastKillFeedKey = kfKey;
+      const kfEl = document.getElementById('kill-feed');
+      kfEl.innerHTML = '';
+      for (const k of kfSlice) {
+        const div = document.createElement('div');
+        div.className = 'kf-item';
+        div.innerHTML = `<span>${escapeHtml(k.killer)}</span><span class="kf-w">[${escapeHtml(k.weapon)}]</span><span>${escapeHtml(k.victim)}</span>`;
+        kfEl.appendChild(div);
+      }
     }
 
     if (!p) return;
@@ -602,14 +1068,35 @@
   function showGameOver(p, state) {
     const won = p.alive && state.matchOver;
     const rank = won ? 1 : (p.placement || state.aliveCount + 1);
+    const kills = p.kills || 0;
+    const damageDealt = Math.round(p.damageDealt || 0);
+    const survivalTime = Math.round(p.survivalTime || state.time);
     document.getElementById('go-rank').textContent = `#${rank}`;
     document.getElementById('go-title').textContent = won
       ? 'Winner Winner Chicken Dinner!'
       : (rank <= 3 ? 'So Close! Top 3 Finish!' : 'You Were Eliminated!');
-    document.getElementById('go-kills').textContent = p.kills || 0;
-    document.getElementById('go-damage').textContent = Math.round(p.damageDealt || 0);
-    document.getElementById('go-time').textContent = `${Math.round(p.survivalTime || state.time)}s`;
+    document.getElementById('go-kills').textContent = kills;
+    document.getElementById('go-damage').textContent = damageDealt;
+    document.getElementById('go-time').textContent = `${survivalTime}s`;
     gameoverOverlay.classList.remove('hidden');
+
+    if (mode === 'solo' && currentProfile) {
+      fetch('/api/match-result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          placement: rank,
+          totalPlayers: state.totalPlayers,
+          kills,
+          damageDealt,
+          survivalTime,
+          won,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((profile) => { if (profile) applyProfile(profile); })
+        .catch(() => {});
+    }
   }
 
   function escapeHtml(str) {
@@ -683,30 +1170,17 @@
       renderer.render(renderState, p, dt);
       updateHud(renderState, p, dt);
     } else if (mode === 'lan' && lanState) {
-      const p = lanState.players.find((pl) => pl.id === localPlayerId);
+      const p = lanPlayersMap.get(localPlayerId);
       const worldAim = renderer.screenToWorld(inputState.mouseX, inputState.mouseY);
       if (p && p.alive) {
         inputState.angle = Math.atan2(worldAim.y - p.y, worldAim.x - p.x);
         inputState.throwDist = Math.hypot(worldAim.x - p.x, worldAim.y - p.y);
       }
       netInputAcc += dt;
-      if (netInputAcc >= 1 / 45 && ws && ws.readyState === 1) {
-        netInputAcc = 0;
-        ws.send(JSON.stringify({
-          type: 'input',
-          input: {
-            up: inputState.up,
-            down: inputState.down,
-            left: inputState.left,
-            right: inputState.right,
-            angle: inputState.angle,
-            shoot: inputState.shoot,
-            shootJustPressed: inputState.shootJustPressed,
-            throwDist: inputState.throwDist,
-          },
-        }));
-        inputState.shootJustPressed = false;
+      if (netInputAcc >= 1 / 60 && ws && ws.readyState === 1) {
+        sendLanInputNow();
       }
+      stepLanPrediction(dt);
       renderer.render(lanState, p, dt);
       updateHud(lanState, p, dt);
     }

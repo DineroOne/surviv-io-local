@@ -107,6 +107,49 @@
     return { x: o.x - half, y: o.y - half, w: o.size, h: o.size };
   }
 
+  function stepPlayerMotion(p, input, map, obstacles, doors, otherPlayers, dt) {
+    let mx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    let my = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+    const mLen = Math.hypot(mx, my);
+    if (mLen > 0) { mx /= mLen; my /= mLen; }
+
+    p.inWater = map.isWater(p.x, p.y);
+    let spd = C.PLAYER_BASE_SPEED;
+    if ((p.adrenaline || 0) >= 50) spd *= 1 + C.BOOST_SPEED_BONUS;
+    if (p.inWater) spd *= C.WATER_SPEED_MULT;
+    if ((p.healTimer || 0) > 0) spd *= C.HEAL_SPEED_MULT;
+    if ((p.activeSlot === 0 || p.activeSlot === 1) && p.weapons && p.weapons[p.activeSlot]) {
+      spd *= C.WEAPONS[p.weapons[p.activeSlot].id].speedMult || 1.0;
+    } else if (p.activeSlot === 2) {
+      spd *= (C.MELEE[p.melee] && C.MELEE[p.melee].speedMult) || 1.02;
+    }
+
+    p.vx = mx * spd;
+    p.vy = my * spd;
+    p.x = clamp(p.x + p.vx * dt, C.PLAYER_RADIUS + 8, map.worldSize - C.PLAYER_RADIUS - 8);
+    p.y = clamp(p.y + p.vy * dt, C.PLAYER_RADIUS + 8, map.worldSize - C.PLAYER_RADIUS - 8);
+
+    for (const w of map.walls) resolveCircleRect(p, C.PLAYER_RADIUS, w);
+    for (const dr of doors) {
+      if (!dr.open) resolveCircleRect(p, C.PLAYER_RADIUS, dr);
+    }
+    p.inBush = false;
+    for (const o of obstacles) {
+      if (o.walkThrough) {
+        if (dist(p.x, p.y, o.x, o.y) < o.radius) p.inBush = true;
+        continue;
+      }
+      if (o.size) resolveCircleRect(p, C.PLAYER_RADIUS, getObstacleRect(o));
+      else if (o.radius) resolveCircleCircle(p, C.PLAYER_RADIUS, o.x, o.y, o.radius);
+    }
+    if (otherPlayers) {
+      for (const other of otherPlayers) {
+        if (!other.alive || other.id === p.id) continue;
+        resolveCircleCircle(p, C.PLAYER_RADIUS, other.x, other.y, C.PLAYER_RADIUS);
+      }
+    }
+  }
+
   class GameEngine {
     constructor(options) {
       const opts = options || {};
@@ -126,23 +169,25 @@
       this.winnerId = null;
       this.totalPlayers = 0;
       this.autoLootIds = new Set();
+      this.royale = opts.royale !== false;
 
       // Red zone state
       const half = this.map.worldSize * 0.5;
       this.zone = {
+        enabled: this.royale,
         phase: 0,
-        state: 'waiting', // 'waiting' | 'shrinking' | 'final'
-        timer: C.RED_ZONE_PHASES[0].wait,
+        state: this.royale ? 'waiting' : 'disabled', // 'waiting' | 'shrinking' | 'final' | 'disabled'
+        timer: this.royale ? C.RED_ZONE_PHASES[0].wait : 0,
         x: half,
         y: half,
-        radius: half * 1.38,
+        radius: this.royale ? half * 1.38 : this.map.worldSize * 2,
         startX: half,
         startY: half,
-        startRadius: half * 1.38,
+        startRadius: this.royale ? half * 1.38 : this.map.worldSize * 2,
         nextX: half + (this.rng() - 0.5) * 520,
         nextY: half + (this.rng() - 0.5) * 520,
         nextRadius: C.RED_ZONE_PHASES[0].radius,
-        dps: C.RED_ZONE_PHASES[0].dps,
+        dps: this.royale ? C.RED_ZONE_PHASES[0].dps : 0,
       };
 
       this.airdropSchedule = [42, 96];
@@ -701,7 +746,7 @@
         }
 
         // Check match end
-        if (aliveLeft <= 1 && !this.matchOver && this.players.size > 1) {
+        if (aliveLeft <= 1 && !this.matchOver && (this.players.size > 1 || aliveLeft === 0)) {
           this.matchOver = true;
           for (const survivor of this.players.values()) {
             if (survivor.alive) {
@@ -895,7 +940,7 @@
       }
 
       const distToZoneCenter = dist(p.x, p.y, this.zone.x, this.zone.y);
-      const outsideSafe = distToZoneCenter > this.zone.radius - 70;
+      const outsideSafe = this.royale && distToZoneCenter > this.zone.radius - 70;
 
       // 4. Heal if hurt and not actively under close fire
       if (!nearestEnemy || enemyDist > 380) {
@@ -1001,8 +1046,23 @@
             }
           }
           if (!found) {
+            if (!this.royale && this.getAliveCount() <= 6) {
+              const foes = [];
+              for (const other of this.players.values()) {
+                if (other.alive && other.id !== p.id) foes.push(other);
+              }
+              if (foes.length > 0) {
+                const targetFoe = foes[Math.floor(this.rng() * foes.length)];
+                ai.targetX = clamp(targetFoe.x + (this.rng() - 0.5) * 420, 220, this.map.worldSize - 220);
+                ai.targetY = clamp(targetFoe.y + (this.rng() - 0.5) * 420, 220, this.map.worldSize - 220);
+                found = true;
+              }
+            }
+          }
+          if (!found) {
             const ang = this.rng() * Math.PI * 2;
-            const rad = this.rng() * Math.max(120, this.zone.radius * 0.65);
+            const maxRad = this.royale ? Math.max(120, this.zone.radius * 0.65) : this.map.worldSize * 0.38;
+            const rad = this.rng() * maxRad;
             ai.targetX = clamp(this.zone.x + Math.cos(ang) * rad, 220, this.map.worldSize - 220);
             ai.targetY = clamp(this.zone.y + Math.sin(ang) * rad, 220, this.map.worldSize - 220);
           }
@@ -1042,7 +1102,7 @@
       if (this.airdropTriggered < this.airdropSchedule.length && this.time >= this.airdropSchedule[this.airdropTriggered]) {
         this.airdropTriggered++;
         const ang = this.rng() * Math.PI * 2;
-        const r = this.rng() * Math.max(80, this.zone.radius * 0.55);
+        const r = this.rng() * (this.royale ? Math.max(80, this.zone.radius * 0.55) : this.map.worldSize * 0.34);
         const ax = clamp(this.zone.x + Math.cos(ang) * r, 260, this.map.worldSize - 260);
         const ay = clamp(this.zone.y + Math.sin(ang) * r, 260, this.map.worldSize - 260);
         if (!this.map.isWater(ax, ay)) {
@@ -1078,40 +1138,42 @@
 
       // 2. Red zone update
       const z = this.zone;
-      if (z.state === 'waiting') {
-        z.timer -= dt;
-        if (z.timer <= 0) {
+      if (this.royale) {
+        if (z.state === 'waiting') {
+          z.timer -= dt;
+          if (z.timer <= 0) {
+            const ph = C.RED_ZONE_PHASES[z.phase];
+            z.state = 'shrinking';
+            z.timer = ph.shrink;
+            z.startX = z.x;
+            z.startY = z.y;
+            z.startRadius = z.radius;
+            z.dps = ph.dps;
+          }
+        } else if (z.state === 'shrinking') {
           const ph = C.RED_ZONE_PHASES[z.phase];
-          z.state = 'shrinking';
-          z.timer = ph.shrink;
-          z.startX = z.x;
-          z.startY = z.y;
-          z.startRadius = z.radius;
-          z.dps = ph.dps;
-        }
-      } else if (z.state === 'shrinking') {
-        const ph = C.RED_ZONE_PHASES[z.phase];
-        z.timer -= dt;
-        const t = clamp(1 - z.timer / ph.shrink, 0, 1);
-        z.x = z.startX + (z.nextX - z.startX) * t;
-        z.y = z.startY + (z.nextY - z.startY) * t;
-        z.radius = z.startRadius + (z.nextRadius - z.startRadius) * t;
-        if (z.timer <= 0) {
-          z.phase++;
-          if (z.phase >= C.RED_ZONE_PHASES.length) {
-            z.state = 'final';
-            z.timer = 0;
-          } else {
-            const nextPh = C.RED_ZONE_PHASES[z.phase];
-            z.state = 'waiting';
-            z.timer = nextPh.wait;
-            z.dps = nextPh.dps;
-            const offsetMax = Math.max(0, z.radius - nextPh.radius) * 0.65;
-            const ang = this.rng() * Math.PI * 2;
-            const mag = this.rng() * offsetMax;
-            z.nextX = clamp(z.x + Math.cos(ang) * mag, 300, this.map.worldSize - 300);
-            z.nextY = clamp(z.y + Math.sin(ang) * mag, 300, this.map.worldSize - 300);
-            z.nextRadius = nextPh.radius;
+          z.timer -= dt;
+          const t = clamp(1 - z.timer / ph.shrink, 0, 1);
+          z.x = z.startX + (z.nextX - z.startX) * t;
+          z.y = z.startY + (z.nextY - z.startY) * t;
+          z.radius = z.startRadius + (z.nextRadius - z.startRadius) * t;
+          if (z.timer <= 0) {
+            z.phase++;
+            if (z.phase >= C.RED_ZONE_PHASES.length) {
+              z.state = 'final';
+              z.timer = 0;
+            } else {
+              const nextPh = C.RED_ZONE_PHASES[z.phase];
+              z.state = 'waiting';
+              z.timer = nextPh.wait;
+              z.dps = nextPh.dps;
+              const offsetMax = Math.max(0, z.radius - nextPh.radius) * 0.65;
+              const ang = this.rng() * Math.PI * 2;
+              const mag = this.rng() * offsetMax;
+              z.nextX = clamp(z.x + Math.cos(ang) * mag, 300, this.map.worldSize - 300);
+              z.nextY = clamp(z.y + Math.sin(ang) * mag, 300, this.map.worldSize - 300);
+              z.nextRadius = nextPh.radius;
+            }
           }
         }
       }
@@ -1131,7 +1193,7 @@
         }
 
         // Red zone damage
-        if (dist(p.x, p.y, z.x, z.y) > z.radius) {
+        if (this.royale && dist(p.x, p.y, z.x, z.y) > z.radius) {
           this.applyPlayerDamage(p, z.dps * dt, null, 'Red Zone', true);
           if (!p.alive) continue;
         }
@@ -1234,46 +1296,8 @@
         }
         p.input.shootJustPressed = false;
 
-        // Movement
-        let mx = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
-        let my = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
-        const mLen = Math.hypot(mx, my);
-        if (mLen > 0) { mx /= mLen; my /= mLen; }
-
-        p.inWater = this.map.isWater(p.x, p.y);
-        let spd = C.PLAYER_BASE_SPEED;
-        if (p.adrenaline >= 50) spd *= 1 + C.BOOST_SPEED_BONUS;
-        if (p.inWater) spd *= C.WATER_SPEED_MULT;
-        if (p.healTimer > 0) spd *= C.HEAL_SPEED_MULT;
-        if (p.activeSlot < 2 && p.weapons[p.activeSlot]) {
-          spd *= C.WEAPONS[p.weapons[p.activeSlot].id].speedMult || 1.0;
-        } else if (p.activeSlot === 2) {
-          spd *= (C.MELEE[p.melee] && C.MELEE[p.melee].speedMult) || 1.02;
-        }
-
-        p.vx = mx * spd;
-        p.vy = my * spd;
-        p.x = clamp(p.x + p.vx * dt, C.PLAYER_RADIUS + 8, this.map.worldSize - C.PLAYER_RADIUS - 8);
-        p.y = clamp(p.y + p.vy * dt, C.PLAYER_RADIUS + 8, this.map.worldSize - C.PLAYER_RADIUS - 8);
-
-        // Collision resolution
-        for (const w of this.map.walls) resolveCircleRect(p, C.PLAYER_RADIUS, w);
-        for (const dr of this.map.doors) {
-          if (!dr.open) resolveCircleRect(p, C.PLAYER_RADIUS, dr);
-        }
-        p.inBush = false;
-        for (const o of this.map.obstacles) {
-          if (o.walkThrough) {
-            if (dist(p.x, p.y, o.x, o.y) < o.radius) p.inBush = true;
-            continue;
-          }
-          if (o.size) resolveCircleRect(p, C.PLAYER_RADIUS, getObstacleRect(o));
-          else if (o.radius) resolveCircleCircle(p, C.PLAYER_RADIUS, o.x, o.y, o.radius);
-        }
-        for (const other of this.players.values()) {
-          if (!other.alive || other.id === p.id) continue;
-          resolveCircleCircle(p, C.PLAYER_RADIUS, other.x, other.y, C.PLAYER_RADIUS);
-        }
+        // Movement & collision resolution
+        stepPlayerMotion(p, p.input, this.map, this.map.obstacles, this.map.doors, this.players.values(), dt);
 
         // Optional auto-loot for human players who enable it (ammo, meds, gear upgrades)
         if (p.autoLoot && !p.isBot) {
@@ -1413,4 +1437,5 @@
   }
 
   exports.GameEngine = GameEngine;
+  exports.stepPlayerMotion = stepPlayerMotion;
 })(typeof module !== 'undefined' && module.exports ? module.exports : (window.SurvivShared = window.SurvivShared || {}));

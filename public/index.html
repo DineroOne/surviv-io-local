@@ -9,16 +9,52 @@
 <body>
   <canvas id="game-canvas"></canvas>
 
+  <!-- Auth Overlay -->
+  <div id="auth-overlay" class="overlay">
+    <div class="menu-card auth-card">
+      <div class="logo-wrap">
+        <div class="logo-badge">2D BATTLE ROYALE</div>
+        <h1 class="logo-title">SURVIV<span>.LOCAL</span></h1>
+      </div>
+
+      <div class="mode-tabs">
+        <button id="auth-tab-login" class="tab-btn active" type="button">Login</button>
+        <button id="auth-tab-register" class="tab-btn" type="button">Register</button>
+      </div>
+
+      <form id="auth-form" autocomplete="on">
+        <div class="form-row">
+          <input id="auth-username" type="text" maxlength="16" placeholder="Unique nickname (2-16 chars)" required />
+        </div>
+        <div class="form-row">
+          <input id="auth-password" type="password" maxlength="64" placeholder="Password (min 4 chars)" required />
+        </div>
+        <div id="auth-confirm-wrap" class="form-row hidden">
+          <input id="auth-password-confirm" type="password" maxlength="64" placeholder="Confirm password" />
+        </div>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button id="btn-auth-submit" class="primary-btn" type="submit">SIGN IN</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Main Menu Overlay -->
-  <div id="menu-overlay" class="overlay">
+  <div id="menu-overlay" class="overlay hidden">
     <div class="menu-card">
       <div class="logo-wrap">
         <div class="logo-badge">2D BATTLE ROYALE</div>
         <h1 class="logo-title">SURVIV<span>.LOCAL</span></h1>
       </div>
 
-      <div class="form-row">
-        <input id="player-name" type="text" maxlength="16" placeholder="Enter nickname..." value="Surviv" />
+      <div class="profile-bar">
+        <div class="profile-info">
+          <div id="profile-name" class="profile-name">@Surviv</div>
+          <div id="profile-quick" class="profile-quick">0 Wins · 0 Kills · 0 Matches</div>
+        </div>
+        <div class="profile-actions">
+          <button id="btn-open-stats" class="mini-btn stats-btn" type="button">Stats</button>
+          <button id="btn-logout" class="mini-btn logout-btn" type="button">Logout</button>
+        </div>
       </div>
 
       <div class="mode-tabs">
@@ -28,12 +64,14 @@
 
       <div id="panel-solo" class="tab-panel">
         <div class="option-row">
-          <label for="solo-bots">Lobby Size</label>
-          <select id="solo-bots">
-            <option value="16">16 Survivors</option>
-            <option value="24" selected>24 Survivors</option>
-            <option value="32">32 Survivors</option>
-          </select>
+          <label for="solo-bots">Bots</label>
+          <div class="spinbox">
+            <input id="solo-bots" type="number" min="1" max="30" step="1" value="23" />
+            <div class="spin-arrows">
+              <button class="spin-btn" type="button" data-target="solo-bots" data-step="1" aria-label="Increase bots">▲</button>
+              <button class="spin-btn" type="button" data-target="solo-bots" data-step="-1" aria-label="Decrease bots">▼</button>
+            </div>
+          </div>
         </div>
         <button id="btn-play-solo" class="primary-btn" type="button">PLAY SOLO</button>
       </div>
@@ -42,23 +80,28 @@
         <div class="lan-status" id="lan-status">Connecting to LAN server...</div>
         <div class="lan-players" id="lan-players"></div>
         <div class="option-row">
-          <label for="lan-bots">Total w/ Bots</label>
-          <select id="lan-bots">
-            <option value="8">8 Survivors</option>
-            <option value="16">16 Survivors</option>
-            <option value="24" selected>24 Survivors</option>
-          </select>
+          <label class="checkbox-label" for="lan-with-bots">
+            <input id="lan-with-bots" type="checkbox" checked />
+            With Bots
+          </label>
+          <div id="lan-bots-wrap" class="spinbox">
+            <input id="lan-bots" type="number" min="1" max="30" step="1" value="23" />
+            <div class="spin-arrows">
+              <button class="spin-btn" type="button" data-target="lan-bots" data-step="1" aria-label="Increase bots">▲</button>
+              <button class="spin-btn" type="button" data-target="lan-bots" data-step="-1" aria-label="Decrease bots">▼</button>
+            </div>
+          </div>
         </div>
         <button id="btn-play-lan" class="primary-btn lan-btn" type="button" disabled>START LAN MATCH</button>
       </div>
 
       <div class="settings-row">
-        <label class="checkbox-label">
-          <input id="opt-autoloot" type="checkbox" checked />
-          Auto-Loot Ammo &amp; Gear
+        <label class="checkbox-label" for="opt-royale">
+          <input id="opt-royale" type="checkbox" checked />
+          Royale Mode
         </label>
         <div class="vol-wrap">
-          <span>Vol</span>
+          <span>Volume</span>
           <input id="opt-volume" type="range" min="0" max="100" value="45" />
         </div>
       </div>
@@ -155,6 +198,44 @@
         <div class="w-slot" data-slot="1"><span class="w-key">2</span><span class="w-name">Empty</span><span class="w-ammo-dot"></span></div>
         <div class="w-slot active" data-slot="2"><span class="w-key">3</span><span class="w-name">Fists</span></div>
         <div class="w-slot" data-slot="3"><span class="w-key">4</span><span class="w-name">Nade (0)</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stats & Leaderboard Modal -->
+  <div id="stats-overlay" class="overlay hidden">
+    <div class="menu-card stats-card">
+      <div class="stats-header">
+        <div>
+          <div class="stats-sub">PLAYER PROFILE</div>
+          <h2 id="stats-username" class="stats-title">@Surviv</h2>
+        </div>
+        <button id="btn-close-stats" class="icon-btn" type="button" title="Close">✕</button>
+      </div>
+
+      <div class="mode-tabs">
+        <button id="stats-tab-me" class="tab-btn active" type="button">My Statistics</button>
+        <button id="stats-tab-lb" class="tab-btn" type="button">Leaderboard</button>
+      </div>
+
+      <div id="stats-panel-me">
+        <div class="stats-grid">
+          <div class="stat-box"><span>Matches</span><strong id="st-games">0</strong></div>
+          <div class="stat-box"><span>Wins</span><strong id="st-wins">0</strong></div>
+          <div class="stat-box"><span>Win Rate</span><strong id="st-winrate">0%</strong></div>
+          <div class="stat-box"><span>Kills</span><strong id="st-kills">0</strong></div>
+          <div class="stat-box"><span>K/D</span><strong id="st-kd">0.00</strong></div>
+          <div class="stat-box"><span>Best Kills</span><strong id="st-bestkills">0</strong></div>
+          <div class="stat-box"><span>Total Damage</span><strong id="st-damage">0</strong></div>
+          <div class="stat-box"><span>Time Survived</span><strong id="st-time">0s</strong></div>
+          <div class="stat-box"><span>Best Rank</span><strong id="st-bestrank">-</strong></div>
+        </div>
+        <div class="history-title">Recent Matches</div>
+        <div id="stats-history" class="history-list"></div>
+      </div>
+
+      <div id="stats-panel-lb" class="hidden">
+        <div id="leaderboard-list" class="lb-list"></div>
       </div>
     </div>
   </div>

@@ -415,12 +415,22 @@
         ctx.stroke();
       }
 
-      // 15. Building roofs (fade when local player inside!)
+      // 15. Building roofs (smoothly hide when player approaches or enters!)
       for (const b of map.buildings) {
         if (b.x + b.w < minX || b.x > maxX || b.y + b.h < minY || b.y > maxY) continue;
-        const inside = target && target.x >= b.x && target.x <= b.x + b.w && target.y >= b.y && target.y <= b.y + b.h;
+        let roofAlpha = 0.96;
+        if (target && target.id) {
+          const dx = Math.max(b.x - target.x, 0, target.x - (b.x + b.w));
+          const dy = Math.max(b.y - target.y, 0, target.y - (b.y + b.h));
+          const distToBuilding = Math.hypot(dx, dy);
+          const fadeStart = 55;
+          const fadeEnd = 175;
+          const t = Math.max(0, Math.min(1, (distToBuilding - fadeStart) / (fadeEnd - fadeStart)));
+          roofAlpha = t * 0.96;
+        }
+        if (roofAlpha <= 0.01) continue;
         ctx.save();
-        ctx.globalAlpha = inside ? 0.06 : 0.96;
+        ctx.globalAlpha = roofAlpha;
         ctx.fillStyle = b.roofColor;
         ctx.fillRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
         ctx.strokeStyle = 'rgba(0,0,0,0.35)';
@@ -519,29 +529,31 @@
 
       // 19. Red Zone (Storm)
       const z = state.zone;
-      ctx.save();
-      ctx.fillStyle = 'rgba(214, 30, 30, 0.32)';
-      ctx.beginPath();
-      ctx.rect(-2000, -2000, S + 4000, S + 4000);
-      ctx.arc(z.x, z.y, Math.max(1, z.radius), 0, Math.PI * 2, true);
-      ctx.fill('evenodd');
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(z.x, z.y, Math.max(1, z.radius), 0, Math.PI * 2);
-      ctx.stroke();
-
-      if (z.state !== 'final') {
-        ctx.strokeStyle = 'rgba(130, 210, 255, 0.65)';
-        ctx.lineWidth = 3;
-        ctx.setLineDash([16, 12]);
+      if (z && z.enabled !== false && z.state !== 'disabled') {
+        ctx.save();
+        ctx.fillStyle = 'rgba(214, 30, 30, 0.32)';
         ctx.beginPath();
-        ctx.arc(z.nextX, z.nextY, Math.max(1, z.nextRadius), 0, Math.PI * 2);
+        ctx.rect(-2000, -2000, S + 4000, S + 4000);
+        ctx.arc(z.x, z.y, Math.max(1, z.radius), 0, Math.PI * 2, true);
+        ctx.fill('evenodd');
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(z.x, z.y, Math.max(1, z.radius), 0, Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+
+        if (z.state !== 'final') {
+          ctx.strokeStyle = 'rgba(130, 210, 255, 0.65)';
+          ctx.lineWidth = 3;
+          ctx.setLineDash([16, 12]);
+          ctx.beginPath();
+          ctx.arc(z.nextX, z.nextY, Math.max(1, z.nextRadius), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
       }
-      ctx.restore();
 
       ctx.restore();
 
@@ -887,26 +899,28 @@
 
       // Red zone
       const z = state.zone;
-      ctx.fillStyle = 'rgba(220, 35, 35, 0.35)';
-      ctx.beginPath();
-      ctx.rect(0, 0, mc.width, mc.height);
-      ctx.arc(z.x * sc, z.y * sc, Math.max(1, z.radius * sc), 0, Math.PI * 2, true);
-      ctx.fill('evenodd');
-
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(z.x * sc, z.y * sc, Math.max(1, z.radius * sc), 0, Math.PI * 2);
-      ctx.stroke();
-
-      if (z.state !== 'final') {
-        ctx.strokeStyle = 'rgba(130, 210, 255, 0.85)';
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([4, 4]);
+      if (z && z.enabled !== false && z.state !== 'disabled') {
+        ctx.fillStyle = 'rgba(220, 35, 35, 0.35)';
         ctx.beginPath();
-        ctx.arc(z.nextX * sc, z.nextY * sc, Math.max(1, z.nextRadius * sc), 0, Math.PI * 2);
+        ctx.rect(0, 0, mc.width, mc.height);
+        ctx.arc(z.x * sc, z.y * sc, Math.max(1, z.radius * sc), 0, Math.PI * 2, true);
+        ctx.fill('evenodd');
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(z.x * sc, z.y * sc, Math.max(1, z.radius * sc), 0, Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+
+        if (z.state !== 'final') {
+          ctx.strokeStyle = 'rgba(130, 210, 255, 0.85)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(z.nextX * sc, z.nextY * sc, Math.max(1, z.nextRadius * sc), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
       }
 
       // Local player marker
